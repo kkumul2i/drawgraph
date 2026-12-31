@@ -1,0 +1,233 @@
+/// 노래에서 가장 또렷한 음 하나를 시간마다 따라간다.
+namespace drawgraph.tone
+
+/// 한 음이 이어진 구간. `note`가 음수면 쉼이다.
+@derive(Copy, Eq, Show)
+pub struct Run {
+    note: i32
+    at: i32
+    len: i32
+}
+
+/// 한 번에 보는 소리의 길이.
+pub const SIZE: u64 = 4096
+/// 분석용 표본 빠르기.
+pub const RATE: f64 = 11025.0
+/// 음을 정하는 간격(초).
+pub const HOP: f64 = 0.05
+
+/// 제자리 빠른 푸리에 변환. 길이는 2의 거듭제곱이어야 한다.
+pub fn fft(mut re: [f32], mut im: [f32]) {
+    let n = re.len()
+    if n < 2 || im.len() != n { return }
+    let j: u64 = 0
+    for i in 1..n {
+        let b = n / 2
+        while j & b != 0 {
+            j ^= b
+            b /= 2
+        }
+        j ^= b
+        if i < j {
+            let t = re[i]
+            re[i] = re[j]
+            re[j] = t
+            let u = im[i]
+            im[i] = im[j]
+            im[j] = u
+        }
+    }
+    let l: u64 = 2
+    while l <= n {
+        let a = -2.0 * std.f64.PI / l.to_f64()
+        let wr = a.cos()
+        let wi = a.sin()
+        let half = l / 2
+        let i: u64 = 0
+        while i < n {
+            let cr: f64 = 1.0
+            let ci: f64 = 0.0
+            for k in 0..half {
+                let p = i + k
+                let q = p + half
+                let rq = re[q].to_f64()
+                let iq = im[q].to_f64()
+                let xr = rq * cr - iq * ci
+                let xi = rq * ci + iq * cr
+                let rp = re[p].to_f64()
+                let ip = im[p].to_f64()
+                re[q] = (rp - xr).to_f32()
+                im[q] = (ip - xi).to_f32()
+                re[p] = (rp + xr).to_f32()
+                im[p] = (ip + xi).to_f32()
+                let t = cr * wr - ci * wi
+                ci = cr * wi + ci * wr
+                cr = t
+            }
+            i += l
+        }
+        l *= 2
+    }
+}
+
+/// 음 번호(피아노 라 = 69)의 진동수.
+pub fn pitch_hz(note: f64) -> f64 { 440.0 * std.f64.exp2((note - 69.0) / 12.0) }
+
+priv fn near_peak(mg: [f32], hz: f64) -> f64 {
+    let i = (hz * SIZE.to_f64() / RATE + 0.5).floor().to_u64()
+    if i + 1 >= mg.len() || i == 0 { return 0.0 }
+    let side = std.num.max(mg[i - 1], mg[i + 1]).to_f64() * 0.85
+    std.num.max(mg[i].to_f64(), side)
+}
+
+/// 음마다 배음까지 더한 점수를 `row`에 적고, 가장 큰 점수를 돌려준다.
+priv fn score(mg: [f32], lo: i32, low: bool, mut row: [f32]) -> f64 {
+    let top: f64 = 0.000000001
+    for i in 9..mg.len() { top = std.num.max(top, mg[i].to_f64()) }
+    let best: f64 = 0.000000001
+    for k in 0..row.len() {
+        let f0 = pitch_hz(lo.to_f64() + k.to_f64())
+        let v: f64 = 0.0
+        let w: f64 = 1.0
+        for h in 1..7 {
+            v += w * (near_peak(mg, f0 * h.to_f64()) / top).sqrt()
+            w *= 0.8
+        }
+        let first = near_peak(mg, f0) / top
+        if first < 0.06 { v *= 0.35 } else if first < 0.15 { v *= 0.75 }
+        if low && first < 0.12 { v *= 0.2 }
+        row[k] = v.to_f32()
+        best = std.num.max(best, v)
+    }
+    for k in 0..row.len() { row[k] = (row[k].to_f64() / best).to_f32() }
+    best
+}
+
+/// 음이 자주 튀지 않는 길을 골라(비터비) 이어진 음들로 묶는다.
+pub fn follow(x: [f32], rms: [f32], top: f64, lo: i32, hi: i32, win: u64, low: bool) -> Vec<Run> {
+    let out: Vec<Run> = []
+    let frames = rms.len()
+    if frames < 2 || hi < lo || win < 2 || win > SIZE { return out }
+    let keys = (hi - lo + 1).to_u64()
+    let hann: Vec<f32> = Vec.with_capacity(win)
+    for i in 0..win {
+        hann.push((0.5 - 0.5 * (2.0 * std.f64.PI * i.to_f64() / (win - 1).to_f64()).cos()).to_f32())
+    }
+    let re: Vec<f32> = Vec.filled(SIZE, 0.0)
+    let im: Vec<f32> = Vec.filled(SIZE, 0.0)
+    let mg: Vec<f32> = Vec.filled(SIZE / 2, 0.0)
+    let row: Vec<f32> = Vec.filled(keys, 0.0)
+    let path: Vec<f32> = Vec.filled(keys, 0.0)
+    let next: Vec<f32> = Vec.filled(keys, 0.0)
+    let clear: Vec<f64> = Vec.with_capacity(frames)
+    let back: Vec<u8> = Vec.with_capacity(frames * keys)
+    for f in 0..frames {
+        let c = ((f.to_f64() + 0.5) * HOP * RATE).floor().to_i64() - (win / 2).to_i64()
+        for i in 0..SIZE {
+            let at = c + i.to_i64()
+            re[i] = if i < win && at >= 0 && at.to_u64() < x.len() { x[at.to_u64()] * hann[i] } else { 0.0 }
+            im[i] = 0.0
+        }
+        fft(mut re, mut im)
+        for i in 0..(SIZE / 2) {
+            let a = re[i].to_f64()
+            let b = im[i].to_f64()
+            mg[i] = (a * a + b * b).sqrt().to_f32()
+        }
+        clear.push(score(mg, lo, low, mut row))
+        for k in 0..keys {
+            let from = k
+            let best = -1000000000.0
+            if f > 0 {
+                for j in 0..keys {
+                    let d = if j > k { j - k } else { k - j }
+                    let cost = if d == 0 { 0.0 } else { 0.22 + std.num.min(0.3, 0.018 * d.to_f64()) }
+                    let v = path[j].to_f64() - cost
+                    if v > best {
+                        best = v
+                        from = j
+                    }
+                }
+            } else {
+                best = 0.0
+            }
+            next[k] = (best + row[k].to_f64()).to_f32()
+            back.push(from.to_u8())
+        }
+        for k in 0..keys { path[k] = next[k] }
+    }
+    let k: u64 = 0
+    for i in 1..keys {
+        if path[i] > path[k] { k = i }
+    }
+    let notes: Vec<i32> = Vec.filled(frames, -1)
+    let need = if low { 0.9 } else { 0.7 }
+    let f = frames
+    while f > 0 {
+        f -= 1
+        if rms[f].to_f64() >= top * 0.07 && clear[f] >= need { notes[f] = lo + k.to_i32() }
+        k = back[f * keys + k].to_u64()
+    }
+    group(notes)
+}
+
+/// 같은 음끼리 묶고, 아주 짧은 음과 쉼은 앞 음에 붙인다.
+pub fn group(notes: Vec<i32>) -> Vec<Run> {
+    let runs: Vec<Run> = []
+    for f in 0..notes.len() {
+        let n = runs.len()
+        if n > 0 && runs[n - 1].note == notes[f] {
+            runs[n - 1].len += 1
+        } else {
+            runs.push(Run { note: notes[f], at: f.to_i32(), len: 1 })
+        }
+    }
+    let kept: Vec<Run> = []
+    for i in 0..runs.len() {
+        let r = runs[i]
+        let n = kept.len()
+        let blip = r.len < 2 && n > 0 && (n == 0 || kept[n - 1].note >= 0)
+        let gap = r.note < 0 && r.len < 3 && n > 0
+        if blip || gap { kept[n - 1].len += r.len } else { kept.push(r) }
+    }
+    let joined: Vec<Run> = []
+    for i in 0..kept.len() {
+        let r = kept[i]
+        let n = joined.len()
+        if n > 0 && joined[n - 1].note == r.note { joined[n - 1].len += r.len } else { joined.push(r) }
+    }
+    joined.filter { r => r.note >= 0 }
+}
+
+test "빠른 푸리에 변환이 사인파의 자리를 찾는다" {
+    let re: Vec<f32> = []
+    for i in 0..256 { re.push((2.0 * std.f64.PI * 20.0 * i.to_f64() / 256.0).sin().to_f32()) }
+    let im: Vec<f32> = Vec.filled(256, 0.0)
+    fft(mut re, mut im)
+    let best: u64 = 0
+    let top: f64 = 0.0
+    for i in 0..128 {
+        let v = re[i].to_f64() * re[i].to_f64() + im[i].to_f64() * im[i].to_f64()
+        if v > top {
+            top = v
+            best = i
+        }
+    }
+    assert best == 20
+}
+
+test "짧은 음과 쉼은 앞 음에 붙는다" {
+    let r = group([60, 60, 60, 61, 60, 60, -1, -1, 64, 64, 64])
+    assert r.len() == 2
+    assert r[0] == Run { note: 60, at: 0, len: 8 }
+    assert r[1] == Run { note: 64, at: 8, len: 3 }
+}
+
+test "라 음을 라로 듣는다" {
+    let x: Vec<f32> = []
+    for i in 0..11025 { x.push((2.0 * std.f64.PI * 440.0 * i.to_f64() / RATE).sin().to_f32()) }
+    let rms: Vec<f32> = Vec.filled(20, 0.7)
+    let r = follow(x, rms, 0.7, 53, 88, 2048, false)
+    assert r.len() == 1
+    assert r[0].note == 69
+}

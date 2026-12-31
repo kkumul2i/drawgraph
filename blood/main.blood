@@ -1,0 +1,82 @@
+/// 브라우저가 부르는 함수들. 결과는 부른 쪽이 준 칸에 적고 쓴 칸 수를 돌려준다.
+namespace drawgraph
+
+/// 칸이 모자랄 때 돌려주는 값.
+pub const FULL: i32 = -1
+
+/// 등고선을 따라 닫힌 곡선을 찾는다. `out`은 곡선마다 점의 수와 x, y가 이어진 꼴이다.
+@export("g_loops")
+pub fn loops(v: [f32], w: u32, h: u32, eps: f64, least: f64, mut out: [f64]) -> i32 {
+    let r = drawgraph.trace.loops(v, w.to_u64(), h.to_u64(), eps, least)
+    let at: u64 = 0
+    for i in 0..r.len() {
+        let n = r[i].len()
+        if at + 1 + n * 2 > out.len() { return FULL }
+        out[at] = n.to_f64()
+        at += 1
+        for k in 0..n {
+            out[at] = r[i][k].x
+            out[at + 1] = r[i][k].y
+            at += 2
+        }
+    }
+    at.to_i32()
+}
+
+/// 줄기를 식으로 나눈다. `out`은 식마다 아홉 칸이다.
+@export("g_split")
+pub fn split(p: [f64], closed: u32, tol: f64, mut out: [f64]) -> i32 {
+    let s: Vec<drawgraph.trace.Pt> = Vec.with_capacity(p.len() / 2)
+    for i in 0..(p.len() / 2) { s.push(drawgraph.trace.Pt { x: p[i * 2], y: p[i * 2 + 1] }) }
+    let r = drawgraph.fit.split(s, closed != 0, tol)
+    if r.len() * 9 > out.len() { return FULL }
+    for i in 0..r.len() {
+        let e = r[i]
+        let o = i * 9
+        out[o] = e.kind.to_f64()
+        out[o + 1] = e.axis.to_f64()
+        out[o + 2] = e.a.x
+        out[o + 3] = e.a.y
+        out[o + 4] = e.b.x
+        out[o + 5] = e.b.y
+        out[o + 6] = e.p
+        out[o + 7] = e.q
+        out[o + 8] = e.span
+    }
+    (r.len() * 9).to_i32()
+}
+
+/// 제자리 푸리에 변환.
+@export("g_fft")
+pub fn fft(mut re: [f32], mut im: [f32]) { drawgraph.tone.fft(mut re, mut im) }
+
+/// 가장 또렷한 음을 따라간다. `out`은 음마다 음 번호, 시작, 길이 세 칸이다.
+@export("g_follow")
+pub fn follow(x: [f32], rms: [f32], top: f64, lo: i32, hi: i32, win: u32, low: u32, mut out: [i32]) -> i32 {
+    let r = drawgraph.tone.follow(x, rms, top, lo, hi, win.to_u64(), low != 0)
+    if r.len() * 3 > out.len() { return FULL }
+    for i in 0..r.len() {
+        out[i * 3] = r[i].note
+        out[i * 3 + 1] = r[i].at
+        out[i * 3 + 2] = r[i].len
+    }
+    (r.len() * 3).to_i32()
+}
+
+/// 내보낸 함수가 빌드에서 빠지지 않게 묶어 두는 시작점.
+@export("g_root")
+pub fn root(flag: u32) -> u32 {
+    if flag == 1 {
+        let v: [f32; 4] = [1.0, 1.0, 1.0, 1.0]
+        let p: [f64; 4] = [0.0, 0.0, 1.0, 1.0]
+        let d: [f64; 9] = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+        let a: [f32; 2] = [0.0, 0.0]
+        let b: [f32; 2] = [0.0, 0.0]
+        let n: [i32; 3] = [0, 0, 0]
+        let _ = loops(v, 2, 2, 0.1, 1.0, mut d)
+        let _ = split(p, 0, 0.1, mut d)
+        fft(mut a, mut b)
+        let _ = follow(a, b, 1.0, 60, 61, 2, 0, mut n)
+    }
+    flag
+}

@@ -1,0 +1,10 @@
+/// 그림그래프의 계산 엔진. 브라우저에서 WebAssembly로 돈다.
+Package {
+    name: "drawgraph"
+    version: "0.1.0"
+    src: "."
+    entry: "drawgraph.root"
+    deps: []
+    caps: []
+    ffi: Ffi { symbols: ["g_*"] }
+}
